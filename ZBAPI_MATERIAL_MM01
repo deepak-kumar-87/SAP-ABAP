@@ -1,0 +1,361 @@
+
+*&---------------------------------------------------------------------*
+*& Report ZMATERIAL_CREATE_BAPI
+*&---------------------------------------------------------------------*
+REPORT zmaterial_create_bapi.
+
+INCLUDE zmaterial_create_bapi_top.
+
+SELECTION-SCREEN BEGIN OF BLOCK b1 WITH FRAME TITLE text-001.
+
+PARAMETERS:
+  p_file TYPE rlgrap-filename OBLIGATORY,
+  header TYPE i DEFAULT 1 OBLIGATORY.
+
+SELECTION-SCREEN END OF BLOCK b1.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_file.
+  PERFORM get_file CHANGING p_file.
+
+INITIALIZATION.
+  CLEAR: ls_upload, gs_msg.
+  REFRESH: gt_upload, gt_msg, gt_excel.
+
+START-OF-SELECTION.
+
+  PERFORM upload_file.
+
+  IF gt_upload IS NOT INITIAL.
+    PERFORM create_material.
+    PERFORM display_alv.
+  ELSE.
+    MESSAGE 'No valid material records found in Excel'
+      TYPE 'S' DISPLAY LIKE 'E'.
+  ENDIF.
+
+  include ZMATERIAL_CREATE_BAPI_LOGIC.
+
+
+*&---------------------------------------------------------------------*
+*& Include ZMATERIAL_CREATE_BAPI_TOP
+*&---------------------------------------------------------------------*
+
+*---------------------------------------------------------------------*
+* Excel Upload Structure
+*---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_upload,
+         matnr TYPE matnr,
+         mbrsh TYPE mbrsh,
+         mtart TYPE mtart,
+         maktx TYPE maktx,
+         meins TYPE meins,
+         matkl TYPE matkl,
+         spart TYPE spart,
+       END OF ty_upload.
+
+*---------------------------------------------------------------------*
+* Excel Internal Table
+*---------------------------------------------------------------------*
+DATA:
+  gt_upload TYPE STANDARD TABLE OF ty_upload,
+  ls_upload TYPE ty_upload.
+
+DATA:
+  gt_excel TYPE STANDARD TABLE OF alsmex_tabline,
+  gs_excel TYPE alsmex_tabline.
+
+*---------------------------------------------------------------------*
+* BAPI Structures
+*---------------------------------------------------------------------*
+DATA:
+  ls_header  TYPE bapimathead,
+  ls_c_data  TYPE bapi_mara,
+  ls_c_datax TYPE bapi_marax,
+  gt_discr   TYPE STANDARD TABLE OF bapi_makt,
+  gs_discr   TYPE bapi_makt,
+  gs_return  TYPE bapiret2.
+
+*---------------------------------------------------------------------*
+* Material Checking
+*---------------------------------------------------------------------*
+DATA:
+  gv_existing TYPE matnr,
+  gv_maxrow   TYPE i,
+  gv_row      TYPE i,
+  gv_value    TYPE char50.
+
+*---------------------------------------------------------------------*
+* ALV Message Structure
+*---------------------------------------------------------------------*
+TYPES: BEGIN OF ty_msg,
+         msg_type TYPE char10,
+         message  TYPE string,
+         matnr    TYPE matnr,
+         row_no   TYPE i,
+       END OF ty_msg.
+
+DATA:
+  gt_msg TYPE STANDARD TABLE OF ty_msg,
+  gs_msg TYPE ty_msg.
+
+*---------------------------------------------------------------------*
+* ALV
+*---------------------------------------------------------------------*
+DATA:
+  go_alv TYPE REF TO cl_salv_table.
+
+
+
+*&---------------------------------------------------------------------*
+*& Include ZMATERIAL_CREATE_BAPI_LOGIC
+*&---------------------------------------------------------------------*
+
+*---------------------------------------------------------------------*
+* FORM GET_FILE
+*---------------------------------------------------------------------*
+FORM GET_FILE CHANGING P_FILE TYPE RLGRAP-FILENAME.
+
+  CALL FUNCTION 'KD_GET_FILENAME_ON_F4'
+    EXPORTING
+      PROGRAM_NAME  = SY-REPID
+    CHANGING
+      FILE_NAME     = P_FILE
+    EXCEPTIONS
+      MASK_TOO_LONG = 1
+      OTHERS        = 2.
+
+  IF SY-SUBRC <> 0.
+    MESSAGE 'Unable to select file' TYPE 'S'
+      DISPLAY LIKE 'E'.
+  ENDIF.
+
+ENDFORM.
+
+*---------------------------------------------------------------------*
+* FORM UPLOAD_FILE
+*---------------------------------------------------------------------*
+FORM UPLOAD_FILE.
+
+  DATA: W_ROWDATA TYPE TRUXS_T_TEXT_DATA,
+        W_FNAME   TYPE STRING.
+
+  W_FNAME = P_FILE.
+  IF W_FNAME CS '.xlsx' OR W_FNAME CS '.XLSX'.
+    CALL FUNCTION 'TEXT_CONVERT_XLS_TO_SAP'
+      EXPORTING
+        I_TAB_RAW_DATA       = W_ROWDATA
+        I_FILENAME           = P_FILE
+      TABLES
+        I_TAB_CONVERTED_DATA = GT_UPLOAD[]
+      EXCEPTIONS
+        CONVERSION_FAILED    = 1
+        OTHERS               = 2.
+  ELSE.
+    CALL FUNCTION 'GUI_UPLOAD'
+      EXPORTING
+        FILENAME = W_FNAME
+      TABLES
+        DATA_TAB = GT_UPLOAD[].
+
+  ENDIF.
+  DO HEADER TIMES.
+    DELETE GT_UPLOAD INDEX 1.
+  ENDDO.
+
+
+ENDFORM.
+
+
+*---------------------------------------------------------------------*
+* FORM CREATE_MATERIAL
+*---------------------------------------------------------------------*
+FORM CREATE_MATERIAL.
+
+  DATA: LV_COUNT TYPE I.
+
+  LOOP AT GT_UPLOAD INTO LS_UPLOAD.
+
+    CLEAR: LS_HEADER,
+           LS_C_DATA,
+           LS_C_DATAX,
+           GS_DISCR,
+           GS_RETURN,
+           GS_MSG,
+           GV_EXISTING.
+
+    REFRESH GT_DISCR.
+
+    LV_COUNT = SY-TABIX.
+
+    GS_MSG-MATNR  = LS_UPLOAD-MATNR.
+    GS_MSG-ROW_NO = LV_COUNT + HEADER.
+
+*---------------------------------------------------------------------*
+* Validate mandatory fields
+*---------------------------------------------------------------------*
+    IF LS_UPLOAD-MATNR IS INITIAL
+       OR LS_UPLOAD-MBRSH IS INITIAL
+       OR LS_UPLOAD-MTART IS INITIAL
+       OR LS_UPLOAD-MAKTX IS INITIAL
+       OR LS_UPLOAD-MEINS IS INITIAL
+       OR LS_UPLOAD-MATKL IS INITIAL.
+
+      GS_MSG-MSG_TYPE = 'ERROR'.
+      GS_MSG-MESSAGE = 'Mandatory Excel fields are missing'.
+
+      APPEND GS_MSG TO GT_MSG.
+      CONTINUE.
+
+    ENDIF.
+
+*---------------------------------------------------------------------*
+* Check Existing Material
+*---------------------------------------------------------------------*
+    SELECT SINGLE MATNR
+      FROM MARA
+      INTO GV_EXISTING
+      WHERE MATNR = LS_UPLOAD-MATNR.
+
+    IF SY-SUBRC = 0.
+
+      GS_MSG-MSG_TYPE = 'SKIPPED'.
+      GS_MSG-MESSAGE = 'Material already exists in SAP'.
+
+      APPEND GS_MSG TO GT_MSG.
+      CONTINUE.
+
+    ENDIF.
+
+*---------------------------------------------------------------------*
+* Prepare Header Data
+*---------------------------------------------------------------------*
+    LS_HEADER-MATERIAL   = LS_UPLOAD-MATNR.
+    LS_HEADER-IND_SECTOR = LS_UPLOAD-MBRSH.
+    LS_HEADER-MATL_TYPE  = LS_UPLOAD-MTART.
+    LS_HEADER-BASIC_VIEW = 'X'.
+
+*---------------------------------------------------------------------*
+* Prepare Client Data
+*---------------------------------------------------------------------*
+    LS_C_DATA-BASE_UOM   = LS_UPLOAD-MEINS.
+    LS_C_DATA-MATL_GROUP = LS_UPLOAD-MATKL.
+
+*---------------------------------------------------------------------*
+* Prepare Client Data X
+*---------------------------------------------------------------------*
+    LS_C_DATAX-BASE_UOM   = 'X'.
+    LS_C_DATAX-MATL_GROUP = 'X'.
+
+*---------------------------------------------------------------------*
+* Prepare Material Description
+*---------------------------------------------------------------------*
+    GS_DISCR-LANGU     = SY-LANGU.
+    GS_DISCR-MATL_DESC = LS_UPLOAD-MAKTX.
+
+    APPEND GS_DISCR TO GT_DISCR.
+
+*---------------------------------------------------------------------*
+* Call Material BAPI
+*---------------------------------------------------------------------*
+    CALL FUNCTION 'BAPI_MATERIAL_SAVEDATA'
+      EXPORTING
+        HEADDATA            = LS_HEADER
+        CLIENTDATA          = LS_C_DATA
+        CLIENTDATAX         = LS_C_DATAX
+      IMPORTING
+        RETURN              = GS_RETURN
+      TABLES
+        MATERIALDESCRIPTION = GT_DISCR.
+
+*---------------------------------------------------------------------*
+* Check Return Message
+*---------------------------------------------------------------------*
+    IF GS_RETURN-TYPE = 'E'
+       OR GS_RETURN-TYPE = 'A'
+       OR GS_RETURN-TYPE = 'X'.
+
+      CALL FUNCTION 'BAPI_TRANSACTION_ROLLBACK'.
+
+      GS_MSG-MSG_TYPE = 'ERROR'.
+      GS_MSG-MESSAGE  = GS_RETURN-MESSAGE.
+
+    ELSE.
+
+*---------------------------------------------------------------------*
+* Commit Successful Material
+*---------------------------------------------------------------------*
+      CALL FUNCTION 'BAPI_TRANSACTION_COMMIT'
+        EXPORTING
+          WAIT = 'X'.
+
+      IF GS_RETURN-TYPE = 'W'.
+
+        GS_MSG-MSG_TYPE = 'WARNING'.
+        GS_MSG-MESSAGE  = GS_RETURN-MESSAGE.
+
+      ELSE.
+
+        GS_MSG-MSG_TYPE = 'SUCCESS'.
+
+        IF GS_RETURN-MESSAGE IS NOT INITIAL.
+          GS_MSG-MESSAGE = GS_RETURN-MESSAGE.
+        ELSE.
+          GS_MSG-MESSAGE = 'Material created successfully'.
+        ENDIF.
+
+      ENDIF.
+
+    ENDIF.
+
+    APPEND GS_MSG TO GT_MSG.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*---------------------------------------------------------------------*
+* FORM DISPLAY_ALV
+*---------------------------------------------------------------------*
+FORM DISPLAY_ALV.
+
+  IF GT_MSG IS INITIAL.
+    MESSAGE 'No processing results available' TYPE 'S'.
+    RETURN.
+  ENDIF.
+
+  TRY.
+
+      CALL METHOD CL_SALV_TABLE=>FACTORY
+        IMPORTING
+          R_SALV_TABLE = GO_ALV
+        CHANGING
+          T_TABLE      = GT_MSG.
+
+      GO_ALV->GET_FUNCTIONS( )->SET_ALL( ABAP_TRUE ).
+
+      GO_ALV->GET_COLUMNS( )->SET_OPTIMIZE( ABAP_TRUE ).
+
+      GO_ALV->DISPLAY( ).
+
+    CATCH CX_SALV_MSG.
+      MESSAGE 'ALV display error' TYPE 'S'
+        DISPLAY LIKE 'E'.
+
+  ENDTRY.
+
+ENDFORM.
+
+
+Matrial	      Industry_Sector	Material_Type	Discription	      UoM	Material_Group	Division
+Mat_BT10011	  M	              ROH	          Laptop Mat_BT101	KG	01	            01
+Mat_BT10022	  M	              ROH	          Laptop Mat_BT102	KG	01	            01
+Mat_BT10033	  M	              ROH	          Laptop Mat_BT103	KG	01	            01
+Mat_BT10044	  M	              ROH	          Laptop Mat_BT104	KG	01	            01
+Mat_BT10055	  M	              ROH	          Laptop Mat_BT105	KG	01	            01
+Mat_BT10066	  M	              ROH	          Laptop Mat_BT106	KG	01	            01
+Mat_BT10077	  M	              ROH	          Laptop Mat_BT107	KG	01	            01
+Mat_BT10088	  M	              ROH	          Laptop Mat_BT108	KG	01	            01
+Mat_BT10099	  M	              ROH	          Laptop Mat_BT109	KG	01	            01
+Mat_BT101010	M	              ROH	          Laptop Mat_BT110	KG	01	            01
+Mat_BT101111	M	              ROH	          Laptop Mat_BT111	KG	01	            01
+Mat_BT101212	M	              ROH	          Laptop Mat_BT112	KG	01	            01
