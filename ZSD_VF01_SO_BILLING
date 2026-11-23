@@ -1,0 +1,463 @@
+*&--------------------------------------------------------------------*
+*& Report ZSD_SALESORDER_BAPI                                     *
+* Description  : Sales Order to Invoice - Bulk Upload                    *
+* Module       : SD                                                   *
+* Trans. code  : ZVF01_S                                              *
+* Created Date : 12.11.2026                                           *
+* Author       : Deepak Kumar                             *
+* Consultant   : Deepak Kumar                             *
+* (TR)-Request : ASDK911125                                           *
+* Tested By    :                                                      *
+* Remarks      :                                                      *
+***********************************************************************
+* Change History :                                                    *
+***********************************************************************
+* Description                        | Date     | Author  |Change     *
+*                                    |          |         |Request No *
+*---------------------------------------------------------------------*
+*                                    |          |         |           *
+*---------------------------------------------------------------------*
+
+REPORT zsd_salesorder_bapi.
+
+INCLUDE zsd_salesorder_bapi_top.
+
+SELECTION-SCREEN BEGIN OF BLOCK b1.
+PARAMETERS: p_file   TYPE rlgrap-filename OBLIGATORY,
+            p_header TYPE i DEFAULT 1 OBLIGATORY. " language of header texts
+
+SELECTION-SCREEN END OF BLOCK b1.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_file.
+  PERFORM get_file CHANGING p_file.
+
+INITIALIZATION.
+  REFRESH gt_upload.
+  CLEAR gs_upload.
+
+START-OF-SELECTION.
+
+  PERFORM get_upload.
+  IF gt_upload IS NOT INITIAL.
+
+    PERFORM create_salesorder.
+  ENDIF.
+
+END-OF-SELECTION.
+  PERFORM display_log.
+
+  INCLUDE zsd_salesorder_bapi_logic.
+
+
+
+*&---------------------------------------------------------------------*
+*& Include          ZSD_SALESORDER_BAPI_TOP
+*&---------------------------------------------------------------------*
+TYPE-POOLS: icon.
+
+* NOTE: TEXT_CONVERT_XLS_TO_SAP needs a FLAT structure (CHAR fields),
+*       it cannot fill STRING fields. Field order = Excel columns A..Z.
+TYPES: BEGIN OF ty_upload,
+         fkart                 TYPE c LENGTH 4,
+         fkdat                 TYPE c LENGTH 10,
+         vbeln                 TYPE c LENGTH 10,
+
+         header_note_1         TYPE c LENGTH 255,    "header_note_1
+         name_of_work          TYPE c LENGTH 255,    "name_of_work
+         scope_of_work         TYPE c LENGTH 255,    "scope_of_work
+         reverse_charge        TYPE c LENGTH 255,    "reverse_charge
+         invoice_period        TYPE c LENGTH 255,    "invoice_period
+         ra_account            TYPE c LENGTH 255,    "ra_account
+         remarks               TYPE c LENGTH 255,    "remarks
+         company_title         TYPE c LENGTH 255,    "company_title
+         transporter_name      TYPE c LENGTH 255,    "transporter_name
+         vehicle_number        TYPE c LENGTH 255,    "vehicle_number
+         lr_rr_no              TYPE c LENGTH 255,    "lr_rr_no
+         site                  TYPE c LENGTH 255,    "site
+         transaction_type      TYPE c LENGTH 255,    "transaction_type
+         subsupplytype         TYPE c LENGTH 255,    "subsupplytype
+         other_subsupply_typed TYPE c LENGTH 255,    "other_subsupply_typed
+         transporter_id        TYPE c LENGTH 255,    "transporter_id
+         transporter_name1     TYPE c LENGTH 255,    "transporter_name
+         transport_mode        TYPE c LENGTH 255,    "transport_mode
+         transportdoc_no       TYPE c LENGTH 255,    "transportdoc_no
+         transport_doc_date    TYPE c LENGTH 255,    "transport_doc_date
+         distance              TYPE c LENGTH 255,    "distance
+         vehicle_type          TYPE c LENGTH 255,    "vehicle_type
+         rcm_rate              TYPE c LENGTH 255,    "rcm_rate
+       END OF ty_upload.
+DATA: gt_upload TYPE STANDARD TABLE OF ty_upload,
+      gs_upload TYPE string.
+
+TYPES : BEGIN OF ty_bill,
+          header_note_1         TYPE string,    "header_note_1
+          name_of_work          TYPE string,    "name_of_work
+          scope_of_work         TYPE string,    "scope_of_work
+          reverse_charge        TYPE string,    "reverse_charge
+          invoice_period        TYPE string,    "invoice_period
+          ra_account            TYPE string,    "ra_account
+          remarks               TYPE string,    "remarks
+          company_title         TYPE string,    "company_title
+          transporter_name      TYPE string,    "transporter_name
+          vehicle_number        TYPE string,    "vehicle_number
+          lr_rr_no              TYPE string,    "lr_rr_no
+          site                  TYPE string,    "site
+          transaction_type      TYPE string,    "transaction_type
+          subsupplytype         TYPE string,    "subsupplytype
+          other_subsupply_typed TYPE string,    "other_subsupply_typed
+          transporter_id        TYPE string,    "transporter_id
+          transporter_name1     TYPE string,    "transporter_name
+          transport_mode        TYPE string,    "transport_mode
+          transportdoc_no       TYPE string,    "transportdoc_no
+          transport_doc_date    TYPE string,    "transport_doc_date
+          distance              TYPE string,    "distance
+          vehicle_type          TYPE string,    "vehicle_type
+          rcm_rate              TYPE string,    "rcm_rate
+        END OF ty_bill.
+
+DATA: gt_bill TYPE STANDARD TABLE OF ty_bill,
+      gs_bill TYPE ty_bill.
+
+TYPES:
+  BEGIN OF ty_log,
+    icon     TYPE icon_d,
+    type     TYPE bapiret2-type,
+    message  TYPE bapiret2-message,
+    rowno    TYPE string,
+    bill_doc TYPE vbeln_vf,
+  END OF ty_log.
+
+
+DATA: gt_log_s TYPE STANDARD TABLE OF ty_log,       " Success log
+      gs_log_s TYPE ty_log,
+
+      gt_log_e TYPE STANDARD TABLE OF ty_log,       " Error log
+      gs_log_e TYPE ty_log.
+
+
+DATA: gt_billing_data_in   TYPE STANDARD TABLE OF bapivbrk,
+      gs_billing_data_in   TYPE bapivbrk,
+
+      gt_returnlog_out     TYPE STANDARD TABLE OF bapireturn1,
+      gs_returnlog_out     TYPE bapireturn1,
+
+      gt_ccard_data_in     TYPE STANDARD TABLE OF bapiccard_vf,
+
+      gt_condition_data_in TYPE STANDARD TABLE OF bapikomv,
+      gs_condition_data_in TYPE bapikomv.
+
+**************** SAVE_TEXT Data Declaration **************************
+DATA: gs_header LIKE  thead,
+      gt_lines  LIKE  tline OCCURS 0 WITH HEADER LINE,
+      gv_name   TYPE tdobname.
+*      gv_name   TYPE char10.
+
+DATA: gv_msg   TYPE string,    " Common message variable
+      gv_row   TYPE i,         " Excel row number
+      gv_error TYPE c LENGTH 1.
+
+* Text ID / value pairs, filled per row
+TYPES: BEGIN OF ty_txt,
+         tdid TYPE tdid,
+         text TYPE string,
+       END OF ty_txt.
+TYPES ty_t_txt TYPE STANDARD TABLE OF ty_txt WITH EMPTY KEY.
+
+"-------------------------------------------------------------------------------------------
+
+*&---------------------------------------------------------------------*
+*& Include          ZSD_SALESORDER_BAPI_LOGIC
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*& Form get_file
+*&---------------------------------------------------------------------*
+FORM get_file  CHANGING p_file.
+  CALL FUNCTION 'KD_GET_FILENAME_ON_F4'
+    EXPORTING
+      program_name = sy-repid
+    CHANGING
+      file_name    = p_file.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'Unable to select file' TYPE 'S'
+      DISPLAY LIKE 'E'.
+  ENDIF.
+ENDFORM.
+*&---------------------------------------------------------------------*
+*& Form get_upload
+*&---------------------------------------------------------------------*
+FORM get_upload .
+  DATA: w_rowdata TYPE truxs_t_text_data,
+        w_fname   TYPE string.
+
+  w_fname = p_file.
+  IF w_fname CS '.xlsx' OR w_fname CS '.XLSX' OR w_fname CS '.xls' OR w_fname CS '.XLS'.
+    CALL FUNCTION 'TEXT_CONVERT_XLS_TO_SAP'
+      EXPORTING
+        i_tab_raw_data       = w_rowdata
+        i_filename           = p_file
+      TABLES
+        i_tab_converted_data = gt_upload[]
+      EXCEPTIONS
+        conversion_failed    = 1
+        OTHERS               = 2.
+  ELSE.
+    CALL FUNCTION 'GUI_UPLOAD'
+      EXPORTING
+        filename            = w_fname
+        has_field_separator = 'X'            " tab delimited text file
+      TABLES
+        data_tab            = gt_upload[]
+      EXCEPTIONS
+        OTHERS              = 1.
+  ENDIF.
+  IF sy-subrc <> 0.
+    MESSAGE 'File upload failed (check file is closed and format)' TYPE 'S' DISPLAY LIKE 'E'.
+    REFRESH gt_upload.
+    RETURN.
+  ENDIF.
+
+  DO p_header TIMES.
+    DELETE gt_upload INDEX 1.
+  ENDDO.
+
+ENDFORM.
+*&---------------------------------------------------------------------*
+*& Form create_salesorder  (billing - VF01)
+*&---------------------------------------------------------------------*
+FORM create_salesorder .
+
+  LOOP AT gt_upload ASSIGNING FIELD-SYMBOL(<fs_upload>).
+    gv_row = sy-tabix + p_header.
+    REFRESH: gt_billing_data_in,  gt_returnlog_out, gt_condition_data_in, gt_ccard_data_in.
+    CLEAR: gs_billing_data_in,  gs_returnlog_out, gs_bill, gv_error.
+
+    " skip empty rows
+    IF <fs_upload>-fkart IS INITIAL AND <fs_upload>-vbeln IS INITIAL.
+      CONTINUE.
+    ENDIF.
+
+    gs_bill-header_note_1         = <fs_upload>-header_note_1.
+    gs_bill-name_of_work          = <fs_upload>-name_of_work.    "name_of_work
+    gs_bill-scope_of_work         = <fs_upload>-scope_of_work.    "scope_of_work
+    gs_bill-reverse_charge        = <fs_upload>-reverse_charge.    "reverse_charge
+    gs_bill-invoice_period        = <fs_upload>-invoice_period.    "invoice_period
+    gs_bill-ra_account            = <fs_upload>-ra_account.    "ra_account
+    gs_bill-remarks               = <fs_upload>-remarks.    "remarks
+    gs_bill-company_title         = <fs_upload>-company_title.    "company_title
+    gs_bill-transporter_name      = <fs_upload>-transporter_name.    "transporter_name
+    gs_bill-vehicle_number        = <fs_upload>-vehicle_number.    "vehicle_number
+    gs_bill-lr_rr_no              = <fs_upload>-lr_rr_no.    "lr_rr_no
+    gs_bill-site                  = <fs_upload>-site.    "site
+    gs_bill-transaction_type      = <fs_upload>-transaction_type.    "transaction_type
+    gs_bill-subsupplytype         = <fs_upload>-subsupplytype.    "subsupplytype
+    gs_bill-other_subsupply_typed = <fs_upload>-other_subsupply_typed.    "other_subsupply_typed
+    gs_bill-transporter_id        = <fs_upload>-transporter_id.    "transporter_id
+    gs_bill-transporter_name1     = <fs_upload>-transporter_name1.    "transporter_name
+    gs_bill-transport_mode        = <fs_upload>-transport_mode.    "transport_mode
+    gs_bill-transportdoc_no       = <fs_upload>-transportdoc_no.    "transportdoc_no
+    gs_bill-transport_doc_date    = <fs_upload>-transport_doc_date.    "transport_doc_date
+    gs_bill-distance              = <fs_upload>-distance.    "distance
+    gs_bill-vehicle_type          = <fs_upload>-vehicle_type.    "vehicle_type
+    gs_bill-rcm_rate              = <fs_upload>-rcm_rate.    "rcm_rate
+
+    gs_billing_data_in-ordbilltyp = <fs_upload>-fkart.
+    gs_billing_data_in-bill_date = <fs_upload>-fkdat.
+
+
+
+    IF gs_billing_data_in-bill_date IS INITIAL.
+      gs_log_e-type    = 'E'.
+      gs_log_e-icon    = icon_red_light.
+      gs_log_e-rowno   = gv_row.
+      gs_log_e-message = |Invalid billing date { <fs_upload>-fkdat }|.
+      APPEND gs_log_e TO gt_log_e.
+      CLEAR gs_log_e.
+      CONTINUE.
+    ENDIF.
+
+    CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+      EXPORTING
+        input  = <fs_upload>-vbeln
+      IMPORTING
+        output = gs_billing_data_in-ref_doc.
+*    gs_billing_data_in-ref_doc_ca = 'J'.
+    SELECT SINGLE vbeln FROM likp INTO @DATA(lv_chk) WHERE vbeln = @gs_billing_data_in-ref_doc.
+    IF sy-subrc = 0.
+      gs_billing_data_in-ref_doc_ca = 'J'.
+    ELSE.
+      SELECT SINGLE vbeln FROM vbak INTO @lv_chk WHERE vbeln = @gs_billing_data_in-ref_doc.
+      IF sy-subrc = 0.
+        gs_billing_data_in-ref_doc_ca = 'C'.
+      ELSE.
+        " log "Reference document & not found" and CONTINUE
+      ENDIF.
+    ENDIF.
+
+    APPEND gs_billing_data_in TO gt_billing_data_in.
+    CLEAR gs_billing_data_in.
+
+    IF gt_billing_data_in[] IS NOT INITIAL.
+      CALL FUNCTION 'BAPI_BILLINGDOC_CREATEFROMDATA'
+        TABLES
+          billing_data_in   = gt_billing_data_in[]
+          condition_data_in = gt_condition_data_in[]
+          returnlog_out     = gt_returnlog_out[]
+          ccard_data_in     = gt_ccard_data_in[].
+
+      READ TABLE gt_returnlog_out WITH KEY type = 'E' TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0. " Failed
+
+        LOOP AT gt_returnlog_out INTO gs_returnlog_out WHERE type = 'E'.
+          gs_log_e-type    = 'E'.
+          gs_log_e-icon    = icon_red_light.
+          gs_log_e-rowno   = gv_row.
+          gs_log_e-message = gs_returnlog_out-message.
+          APPEND gs_log_e TO gt_log_e.
+          CLEAR: gs_returnlog_out, gs_log_e.
+        ENDLOOP.
+      ELSE.   " Success
+        CLEAR: gv_name.
+        gv_name = gt_returnlog_out[ type = 'S' ]-message_v1.
+
+        PERFORM set_text USING gs_bill-header_note_1          'VBBK' gv_name '0002' ''.    " header_note_1
+        PERFORM set_text USING gs_bill-name_of_work           'VBBK' gv_name 'Z006' ''.    " name_of_work.
+        PERFORM set_text USING gs_bill-scope_of_work          'VBBK' gv_name 'Z007' ''.    " scope_of_work.
+        PERFORM set_text USING gs_bill-reverse_charge         'VBBK' gv_name 'Z008' ''.    " reverse_charge
+        PERFORM set_text USING gs_bill-invoice_period         'VBBK' gv_name 'Z009' ''.    " invoice_period
+        PERFORM set_text USING gs_bill-ra_account             'VBBK' gv_name 'Z018' ''.    " ra_account
+        PERFORM set_text USING gs_bill-remarks                'VBBK' gv_name 'Z021' ''.    " remarks
+        PERFORM set_text USING gs_bill-company_title          'VBBK' gv_name 'Z022' ''.    " company_title (was 'ZO22' with letter O - verify in TTXID)
+        PERFORM set_text USING gs_bill-transporter_name       'VBBK' gv_name 'TX03' ''.    " transporter_name
+        PERFORM set_text USING gs_bill-vehicle_number         'VBBK' gv_name 'TX05' ''.    " vehicle_number
+        PERFORM set_text USING gs_bill-lr_rr_no               'VBBK' gv_name 'TX06' ''.    " lr_rr_no.
+        PERFORM set_text USING gs_bill-site                   'VBBK' gv_name 'TX04' ''.    " site
+        PERFORM set_text USING gs_bill-transaction_type       'VBBK' gv_name 'Z025' ''.    " transaction_type
+        PERFORM set_text USING gs_bill-subsupplytype          'VBBK' gv_name 'Z026' ''.    " subsupplytype
+        PERFORM set_text USING gs_bill-other_subsupply_typed  'VBBK' gv_name 'Z027' ''.    " other_subsupply_typed
+        PERFORM set_text USING gs_bill-transporter_id         'VBBK' gv_name 'Z028' ''.    " transporter_id
+        PERFORM set_text USING gs_bill-transporter_name1      'VBBK' gv_name 'Z029' ''.    " transporter_name1
+        PERFORM set_text USING gs_bill-transport_mode         'VBBK' gv_name 'Z030' ''.    " transport_mode
+        PERFORM set_text USING gs_bill-transportdoc_no        'VBBK' gv_name 'Z031' ''.    " transportdoc_no
+        PERFORM set_text USING gs_bill-transport_doc_date     'VBBK' gv_name 'Z032' ''.    " transport_doc_date
+        PERFORM set_text USING gs_bill-distance               'VBBK' gv_name 'Z033' ''.    " distance
+        PERFORM set_text USING gs_bill-vehicle_type           'VBBK' gv_name 'Z034' ''.    " vehicle_type
+        PERFORM set_text USING gs_bill-rcm_rate               'VBBK' gv_name 'Z035' ''.    " rcm_rate
+
+
+        CALL FUNCTION 'BAPI_TRANSACTION_COMMIT'
+            EXPORTING
+              wait = 'X'.
+
+          WAIT UP TO 5 SECONDS.
+
+        LOOP AT gt_returnlog_out INTO gs_returnlog_out WHERE type = 'S'.
+          gs_log_s-type     = 'S'.
+          gs_log_s-icon     = icon_green_light.
+          gs_log_s-rowno    = gv_row.
+*          gs_log_s-bill_doc = gv_name.
+          gs_log_s-bill_doc = gs_returnlog_out-message_v1.
+          gs_log_s-message  = gs_returnlog_out-message.
+          APPEND gs_log_s TO gt_log_s.
+          CLEAR: gs_returnlog_out, gs_log_s.
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+*&---------------------------------------------------------------------*
+*& Form set_text
+*&---------------------------------------------------------------------*
+FORM set_text  USING    p_text
+                        p_tdobject TYPE tdobject
+                        p_name TYPE tdobname
+                        p_tdid TYPE tdid
+                        p_insert.
+
+
+  " Delete existing text before
+  CALL FUNCTION 'DELETE_TEXT'
+    EXPORTING
+      client          = sy-mandt
+      id              = p_tdid
+      language        = 'E'
+      name            = p_name
+      object          = p_tdobject
+*      savemode_direct = 'X'
+    EXCEPTIONS
+      not_found       = 1
+      OTHERS          = 2.
+
+  CLEAR: gs_header, gt_lines[].
+
+  gs_header-tdobject  = p_tdobject.
+  gs_header-tdname    = p_name.
+  gs_header-tdid      = p_tdid.
+  gs_header-tdspras   = 'E'.
+
+
+  gt_lines-tdformat = '*'.
+  gt_lines-tdline = p_text.
+  APPEND gt_lines.
+  CLEAR gt_lines.
+
+  CALL FUNCTION 'SAVE_TEXT'
+    EXPORTING
+      client          = sy-mandt
+      header          = gs_header
+      insert          = p_insert
+      savemode_direct = 'X'
+    TABLES
+      lines           = gt_lines
+    EXCEPTIONS
+      id              = 1
+      language        = 2
+      name            = 3
+      object          = 4
+      OTHERS          = 5.
+
+  IF sy-subrc <> 0.
+    gs_log_e-type    = 'W'.
+    gs_log_e-icon    = icon_yellow_light.
+    gs_log_e-rowno   = gv_row.
+    gs_log_e-bill_doc = p_name.
+    gs_log_e-message = |Text ID { p_tdid } could not be saved (check TTXID / text determination)|.
+    APPEND gs_log_e TO gt_log_e.
+    CLEAR gs_log_e.
+  ENDIF.
+ENDFORM.
+*&---------------------------------------------------------------------*
+*& Form display_log - success and error log in ALV popups
+*&---------------------------------------------------------------------*
+FORM display_log.
+  IF gt_log_s IS NOT INITIAL.
+    PERFORM show_alv USING 'Success log' CHANGING gt_log_s.
+  ENDIF.
+  IF gt_log_e IS NOT INITIAL.
+    PERFORM show_alv USING 'Error log'   CHANGING gt_log_e.
+  ENDIF.
+ENDFORM.
+
+FORM show_alv USING    p_title TYPE lvc_title
+              CHANGING pt_log TYPE STANDARD TABLE.
+  DATA lo_alv TYPE REF TO cl_salv_table.
+  TRY.
+      cl_salv_table=>factory( IMPORTING r_salv_table = lo_alv
+                              CHANGING  t_table      = pt_log ).
+      lo_alv->get_display_settings( )->set_list_header( p_title ).
+      lo_alv->get_functions( )->set_all( abap_true ).
+      lo_alv->get_columns( )->set_optimize( abap_true ).
+      lo_alv->display( ).
+    CATCH cx_salv_msg.
+      MESSAGE 'Unable to display log' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDTRY.
+ENDFORM.
+
+
+
+
+"----------------------------------------------------------------------------------
+
+""------------------------------------------------------------
