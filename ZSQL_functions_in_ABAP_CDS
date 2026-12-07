@@ -4,17 +4,13 @@
 @AccessControl.authorizationCheck: #NOT_REQUIRED
 @EndUserText.label: 'Client Dependency in CDS Views'
 @Metadata.ignorePropagatedAnnotations: true
-define view ZCDS_CLIENT  as select from sflight
+define view ZCDS_CLIENT as select from spfli
 {   
     key carrid,
     key connid,
-    fldate,
-    currency_conversion( amount => price,
-                         source_currency => currency,
-                         target_currency => :p_curr,
-                         exchange_rate_date => :p_dat   ) as local_Amount,
-    :p_curr as local_currency
-}
-// where carrid = 'AA'
+    concat_with_space(cityfrom, cityto, 4) as City_From_To
+
+} 
+//where carrid = 'AA'
 //    where carrid = $parameters.p_carrid 
 //    and connid = $parameters.p_connid
