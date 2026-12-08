@@ -1,0 +1,15 @@
+@AbapCatalog.sqlViewName: 'ZCDSSQLASSTIONS'
+@AbapCatalog.compiler.compareFilter: true
+@AbapCatalog.preserveKey: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'Assosition cds'
+@Metadata.ignorePropagatedAnnotations: true
+define view zcds_assositions_test as select from scarr association [1..*] to ZCDS_CLIENT as _ZCDS_CLIENT on _ZCDS_CLIENT.carrid = scarr.carrid
+{
+    key scarr.carrid,
+    scarr.carrname,
+    scarr.currcode,
+    scarr.url,
+    /* Assositions */
+    _ZCDS_CLIENT
+}
